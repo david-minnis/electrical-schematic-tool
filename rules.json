@@ -1,0 +1,10 @@
+{
+  "power_page_order": ["ACB or MCCB main", "SPD", "Meter + CTs", "Outgoing MCCBs"],
+  "always_include_spd": true,
+  "meter_requires_cts": true,
+  "psu_page_includes_ups_option": true,
+  "plc_default": "Siemens LOGO! 24RC",
+  "dc_fuse_rating": "6A",
+  "wire_numbering": "sequential",
+  "title_block_company": "PAD Technology Ltd"
+}
