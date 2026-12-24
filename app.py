@@ -21,7 +21,8 @@ DEFAULT_RULES = {
     "include_title_page": True,
     "include_power_page": True,
     "include_psu_page": True,
-    "include_plc_page": True
+    "include_plc_page": True,
+    "custom_pages": []
 }
 
 def load_rules():
@@ -45,6 +46,14 @@ def get_components(type_filter=None):
     rows = c.fetchall()
     conn.close()
     return rows
+
+def export_db():
+    with open(DB_PATH, "rb") as f:
+        return f.read()
+
+def import_db(data):
+    with open(DB_PATH, "wb") as f:
+        f.write(data)
 
 def draw_title_block(c, width, height, page_title, page_num, total_pages, project):
     c.setStrokeColor(colors.black)
@@ -91,13 +100,11 @@ def draw_border_and_zones(c, width, height):
 
 def classify_component(item):
     item_l = item.lower()
-    if "acb" in item_l or "mccb" in item_l and "outgoing" not in item_l:
+    if any(k in item_l for k in ["acb", "mccb"]) and "outgoing" not in item_l:
         return "series_main"
     if "ct" in item_l:
         return "series_ct"
-    if "spd" in item_l:
-        return "parallel"
-    if "meter" in item_l:
+    if any(k in item_l for k in ["spd", "meter"]):
         return "parallel"
     return "outgoing"
 
@@ -116,11 +123,12 @@ def generate_multipage_pdf(selection, rules, project):
         pages.append("24VDC PSU")
     if rules.get("include_plc_page"):
         pages.append("LOGO! PLC")
+    for custom in rules.get("custom_pages", []):
+        pages.append(custom)
     
     total = len(pages)
     page_num = 0
     
-    # Correct IEC cable colours
     phase_colors = [
         colors.Color(0.55, 0.27, 0.07),  # L1 Brown
         colors.black,                     # L2 Black
@@ -154,8 +162,6 @@ def generate_multipage_pdf(selection, rules, project):
         draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 16)
         c.drawString(25*mm, height - 25*mm, "Incoming / Outgoing 400VAC")
-        
-        # Phase busbars with correct colours
         y_bus = height - 58*mm
         for i, (col, lab) in enumerate(zip(phase_colors, phase_labels)):
             c.setStrokeColor(col)
@@ -165,24 +171,20 @@ def generate_multipage_pdf(selection, rules, project):
             c.setFont("Helvetica-Bold", 8)
             c.drawString(16*mm, y_bus - i*10*mm - 2, lab)
         
-        # Classify and place
         series_main = [s for s in selection if classify_component(s) == "series_main"]
         series_ct = [s for s in selection if classify_component(s) == "series_ct"]
         parallel = [s for s in selection if classify_component(s) == "parallel"]
         outgoing = [s for s in selection if classify_component(s) == "outgoing"]
         
-        # Series devices interrupt the bus (placed first)
         x = 50*mm
         y_series = height - 110*mm
         c.setStrokeColor(colors.black)
         c.setFillColor(colors.black)
         c.setFont("Helvetica", 6.5)
-        
         for item in (series_main + series_ct)[:3]:
             c.rect(x, y_series, 40*mm, 26*mm)
             c.drawString(x + 2*mm, y_series + 14*mm, item[:20])
             c.drawString(x + 2*mm, y_series + 6*mm, "SERIES")
-            # Break the bus lines through the device
             for i in range(4):
                 bus_y = y_bus - i*10*mm
                 c.setStrokeColor(phase_colors[i])
@@ -191,14 +193,12 @@ def generate_multipage_pdf(selection, rules, project):
                 c.line(x + 4*mm + i*7*mm, y_series, x + 4*mm + i*7*mm, y_series - 8*mm)
             x += 55*mm
         
-        # Parallel devices branch off
         x = 50*mm
         y_par = y_series - 45*mm
         for item in (parallel + outgoing)[:5]:
             c.rect(x, y_par, 40*mm, 24*mm)
             c.drawString(x + 2*mm, y_par + 12*mm, item[:20])
             c.drawString(x + 2*mm, y_par + 5*mm, "PARALLEL")
-            # Branch from bus
             for i in range(4):
                 bus_y = y_bus - i*10*mm
                 c.setStrokeColor(phase_colors[i])
@@ -208,7 +208,7 @@ def generate_multipage_pdf(selection, rules, project):
         
         c.setFont("Helvetica", 8)
         c.setFillColor(colors.black)
-        c.drawString(25*mm, 48*mm, "L1 Brown • L2 Black • L3 Grey • N Blue   |   Main & CTs in series • SPD/Meter/Outgoing in parallel")
+        c.drawString(25*mm, 48*mm, "L1 Brown • L2 Black • L3 Grey • N Blue   |   Main & CTs series • SPD/Meter/Outgoing parallel")
         draw_title_block(c, width, height, "Incoming / Outgoing 400VAC", page_num, total, project)
         c.showPage()
     
@@ -220,8 +220,6 @@ def generate_multipage_pdf(selection, rules, project):
         c.setFont("Helvetica", 10)
         c.drawString(35*mm, height - 55*mm, "PULS CP10.241  24VDC 10A")
         c.rect(35*mm, height - 95*mm, 50*mm, 30*mm)
-        c.drawString(37*mm, height - 80*mm, "N  L  Earth")
-        c.drawString(37*mm, height - 90*mm, "+24V  0V")
         if rules.get("psu_page_includes_ups_option"):
             c.drawString(105*mm, height - 55*mm, "Optional DC UPS")
             c.rect(105*mm, height - 95*mm, 50*mm, 30*mm)
@@ -243,6 +241,17 @@ def generate_multipage_pdf(selection, rules, project):
         draw_title_block(c, width, height, "LOGO! PLC", page_num, total, project)
         c.showPage()
     
+    # Custom pages
+    for custom_title in rules.get("custom_pages", []):
+        page_num += 1
+        draw_border_and_zones(c, width, height)
+        c.setFont("Helvetica-Bold", 16)
+        c.drawString(25*mm, height - 25*mm, custom_title)
+        c.setFont("Helvetica", 10)
+        c.drawString(35*mm, height - 60*mm, "Custom page – content to be expanded")
+        draw_title_block(c, width, height, custom_title, page_num, total, project)
+        c.showPage()
+    
     c.save()
     buffer.seek(0)
     return buffer
@@ -258,7 +267,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("⚡ Electrical Panel Schematic Tool")
-st.caption("L1 Brown • L2 Black • L3 Grey • N Blue   |   Series/parallel placement   |   User-defined components")
+st.caption("Database can be exported/imported so it survives redeploys. Page tick boxes work directly on the Generate tab.")
 
 with st.sidebar:
     st.header("Project Details")
@@ -271,13 +280,60 @@ with st.sidebar:
         "company": st.text_input("Company", "PAD Technology Ltd")
     }
     st.divider()
+    st.subheader("Database Backup")
+    st.download_button(
+        "⬇️ Export Components DB",
+        data=export_db(),
+        file_name="components.db",
+        mime="application/octet-stream",
+        use_container_width=True
+    )
+    uploaded_db = st.file_uploader("⬆️ Import Components DB", type=["db"])
+    if uploaded_db is not None:
+        if st.button("Restore Database"):
+            import_db(uploaded_db.getvalue())
+            st.success("Database restored – refresh the page")
+            st.rerun()
 
 tab1, tab2, tab3 = st.tabs(["📋 Generate Drawings", "🔧 Components & Rules", "ℹ️ About"])
 
 with tab1:
     st.header("Generate Multi-Page PDF")
-    col1, col2 = st.columns([2, 1])
     
+    # Working page selection checkboxes on the Generate tab
+    st.subheader("Select Pages to Include")
+    rules = load_rules()
+    col_p1, col_p2, col_p3, col_p4 = st.columns(4)
+    with col_p1:
+        rules["include_title_page"] = st.checkbox("Title & Contents", value=rules.get("include_title_page", True), key="gen_title")
+    with col_p2:
+        rules["include_power_page"] = st.checkbox("Power Distribution", value=rules.get("include_power_page", True), key="gen_power")
+    with col_p3:
+        rules["include_psu_page"] = st.checkbox("24VDC PSU", value=rules.get("include_psu_page", True), key="gen_psu")
+    with col_p4:
+        rules["include_plc_page"] = st.checkbox("LOGO! PLC", value=rules.get("include_plc_page", True), key="gen_plc")
+    
+    # Add custom page
+    with st.expander("➕ Add Custom Page"):
+        new_page = st.text_input("Custom page title")
+        if st.button("Add Page"):
+            if new_page and new_page not in rules.get("custom_pages", []):
+                rules.setdefault("custom_pages", []).append(new_page)
+                save_rules(rules)
+                st.success(f"Added page: {new_page}")
+                st.rerun()
+        if rules.get("custom_pages"):
+            st.write("Custom pages:", ", ".join(rules["custom_pages"]))
+            if st.button("Clear Custom Pages"):
+                rules["custom_pages"] = []
+                save_rules(rules)
+                st.rerun()
+    
+    if st.button("💾 Save Page Selection", type="secondary"):
+        save_rules(rules)
+        st.success("Page selection saved")
+    
+    col1, col2 = st.columns([2, 1])
     with col1:
         st.subheader("Select Power Components")
         power_types = ["ACB", "MCCB", "SPD", "Meter", "CT"]
@@ -289,9 +345,9 @@ with tab1:
                 selected.extend(choices)
         
         if st.button("Generate Multi-Page PDF", type="primary", use_container_width=True):
-            rules = load_rules()
+            save_rules(rules)  # ensure latest checkboxes are used
             pdf_buffer = generate_multipage_pdf(selected, rules, project)
-            st.success("PDF generated with correct colours and series/parallel placement.")
+            st.success("PDF generated.")
             st.download_button(
                 label="⬇️ Download Multi-Page PDF",
                 data=pdf_buffer,
@@ -301,19 +357,24 @@ with tab1:
             )
     
     with col2:
-        st.subheader("Pages Included")
-        rules = load_rules()
-        st.write("✅ Title & Contents" if rules.get("include_title_page") else "❌ Title")
-        st.write("✅ Power (series/parallel)" if rules.get("include_power_page") else "❌ Power")
-        st.write("✅ 24VDC PSU" if rules.get("include_psu_page") else "❌ PSU")
-        st.write("✅ LOGO! PLC" if rules.get("include_plc_page") else "❌ PLC")
+        st.subheader("Pages that will be generated")
+        if rules.get("include_title_page"):
+            st.write("✅ Title & Contents")
+        if rules.get("include_power_page"):
+            st.write("✅ Power Distribution")
+        if rules.get("include_psu_page"):
+            st.write("✅ 24VDC PSU")
+        if rules.get("include_plc_page"):
+            st.write("✅ LOGO! PLC")
+        for cp in rules.get("custom_pages", []):
+            st.write(f"✅ {cp}")
 
 with tab2:
     col_a, col_b = st.columns(2)
     
     with col_a:
-        st.subheader("Components Database (User Defined)")
-        st.caption("Add your own components. Delete any by ID. Series vs parallel is detected from the name/type.")
+        st.subheader("Components Database")
+        st.caption("Export the database from the sidebar before redeploying so your components are not lost.")
         comps = get_components()
         if comps:
             display_data = []
@@ -324,7 +385,7 @@ with tab2:
         
         with st.expander("➕ Add New Component"):
             with st.form("add_comp"):
-                name = st.text_input("Name (include 'ACB', 'CT', 'SPD' etc. so series/parallel is detected)")
+                name = st.text_input("Name (include ACB/CT/SPD so series/parallel is detected)")
                 typ = st.selectbox("Type", ["ACB", "MCCB", "SPD", "Meter", "CT", "PSU", "UPS", "PLC", "Fuse", "Other"])
                 man = st.text_input("Manufacturer")
                 rat = st.text_input("Ratings")
@@ -342,15 +403,14 @@ with tab2:
                     st.success("Component added")
                     st.rerun()
         
-        st.subheader("Delete Component")
         if comps:
             del_id = st.number_input("Component ID to delete", min_value=1, step=1, value=1)
-            if st.button("🗑️ Delete Component", type="secondary"):
+            if st.button("🗑️ Delete Component"):
                 conn = sqlite3.connect(DB_PATH)
                 conn.execute("DELETE FROM components WHERE id = ?", (int(del_id),))
                 conn.commit()
                 conn.close()
-                st.success("Component deleted")
+                st.success("Deleted")
                 st.rerun()
     
     with col_b:
@@ -358,6 +418,8 @@ with tab2:
         rules = load_rules()
         st.write("**Current Rules**")
         for key, value in list(rules.items()):
+            if key == "custom_pages":
+                continue
             cols = st.columns([3, 1])
             cols[0].write(f"**{key}**: {value}")
             if cols[1].button("Delete", key=f"del_{key}"):
@@ -365,7 +427,6 @@ with tab2:
                 save_rules(rules)
                 st.rerun()
         st.divider()
-        st.write("**Add New Rule**")
         with st.form("new_rule"):
             new_key = st.text_input("Rule name")
             new_value = st.text_input("Rule value")
@@ -375,30 +436,14 @@ with tab2:
                     save_rules(rules)
                     st.success("Rule added")
                     st.rerun()
-        st.divider()
-        with st.form("quick_rules"):
-            rules["include_title_page"] = st.checkbox("Include Title Page", value=bool(rules.get("include_title_page", True)))
-            rules["include_power_page"] = st.checkbox("Include Power Page", value=bool(rules.get("include_power_page", True)))
-            rules["include_psu_page"] = st.checkbox("Include PSU Page", value=bool(rules.get("include_psu_page", True)))
-            rules["include_plc_page"] = st.checkbox("Include PLC Page", value=bool(rules.get("include_plc_page", True)))
-            rules["always_include_spd"] = st.checkbox("Always include SPD", value=bool(rules.get("always_include_spd", True)))
-            rules["meter_requires_cts"] = st.checkbox("Meter requires CTs", value=bool(rules.get("meter_requires_cts", True)))
-            rules["psu_page_includes_ups_option"] = st.checkbox("PSU UPS option", value=bool(rules.get("psu_page_includes_ups_option", True)))
-            rules["plc_default"] = st.text_input("Default PLC", value=str(rules.get("plc_default", "Siemens LOGO! 24RC")))
-            rules["dc_fuse_rating"] = st.text_input("Default DC fuse", value=str(rules.get("dc_fuse_rating", "6A")))
-            if st.form_submit_button("Update Common Rules"):
-                save_rules(rules)
-                st.success("Updated")
 
 with tab3:
     st.markdown("""
     ### About
-    - **Wire colours**: L1 Brown, L2 Black, L3 Grey, N Blue.
-    - **Series**: Main incoming (ACB) and CTs interrupt the phase lines.
-    - **Parallel**: SPD, Meter, and outgoing devices branch from the bus.
-    - **User-defined components**: Add any component (name it with ACB/CT/SPD so placement is automatic). Delete by ID.
-    - SkyCAD-style borders on every page.
+    - **Database persistence**: Use the **Export Components DB** button in the sidebar before you redeploy, then **Import** it afterwards. This stops the library from resetting.
+    - **Page tick boxes**: The checkboxes on the Generate tab now control which pages are produced. You can also add custom pages.
+    - Phase colours, series/parallel placement, and SkyCAD-style borders remain.
     """)
 
 st.divider()
-st.caption("Prototype v6 • Correct phase colours • Series/parallel • User-defined components")
+st.caption("Prototype v7 • Database export/import • Working page selection on Generate tab")
