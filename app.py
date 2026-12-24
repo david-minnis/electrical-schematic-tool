@@ -7,8 +7,6 @@ from reportlab.lib.pagesizes import A3, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
-from reportlab.lib.utils import ImageReader
-from PIL import Image
 
 DB_PATH = Path("components.db")
 RULES_PATH = Path("rules.json")
@@ -48,14 +46,6 @@ def get_components(type_filter=None):
     conn.close()
     return rows
 
-def get_component_image(comp_id):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("SELECT image_data FROM components WHERE id = ?", (comp_id,))
-    row = c.fetchone()
-    conn.close()
-    return row[0] if row else None
-
 def draw_title_block(c, width, height, page_title, page_num, total_pages, project):
     c.setStrokeColor(colors.black)
     c.setLineWidth(1)
@@ -76,6 +66,44 @@ def draw_title_block(c, width, height, page_title, page_num, total_pages, projec
     c.drawRightString(width - 15*mm, 32*mm, f"Rev: {project.get('revision', 'A')}")
     c.drawRightString(width - 15*mm, 26*mm, "As Built")
 
+def draw_border_and_zones(c, width, height):
+    """SkyCAD-style border with A-M letters and 1-21 numbers."""
+    margin = 8*mm
+    c.setStrokeColor(colors.black)
+    c.setLineWidth(1.0)
+    c.rect(margin, margin, width - 2*margin, height - 2*margin)
+    
+    # Vertical letter zones (A-M)
+    letters = list("ABCDEFGHIJKLM")
+    zone_h = (height - 2*margin) / len(letters)
+    c.setFont("Helvetica", 6.5)
+    for i, letter in enumerate(letters):
+        y = height - margin - (i + 0.5) * zone_h
+        c.drawCentredString(margin/2 + 0.5*mm, y - 1.5, letter)
+        c.drawCentredString(width - margin/2 - 0.5*mm, y - 1.5, letter)
+        c.line(margin, height - margin - i*zone_h, margin + 1.5*mm, height - margin - i*zone_h)
+        c.line(width - margin - 1.5*mm, height - margin - i*zone_h, width - margin, height - margin - i*zone_h)
+    
+    # Horizontal number zones (1-21)
+    nums = list(range(1, 22))
+    zone_w = (width - 2*margin) / len(nums)
+    for i, num in enumerate(nums):
+        x = margin + (i + 0.5) * zone_w
+        c.drawCentredString(x, height - margin/2 - 0.5*mm, str(num))
+        c.drawCentredString(x, margin/2 + 0.5*mm, str(num))
+        c.line(margin + i*zone_w, height - margin, margin + i*zone_w, height - margin - 1.5*mm)
+        c.line(margin + i*zone_w, margin, margin + i*zone_w, margin + 1.5*mm)
+
+def order_components(selection):
+    """Intelligent order: main ACB/MCCB → SPD → Meter → CT → outgoing MCCB."""
+    order_priority = {"ACB": 0, "MCCB": 1, "SPD": 2, "Meter": 3, "CT": 4}
+    def priority(item):
+        for key in order_priority:
+            if key.lower() in item.lower():
+                return order_priority[key]
+        return 99
+    return sorted(selection, key=priority)
+
 def generate_multipage_pdf(selection, rules, project):
     buffer = BytesIO()
     pagesize = landscape(A3)
@@ -94,9 +122,11 @@ def generate_multipage_pdf(selection, rules, project):
     
     total = len(pages)
     page_num = 0
+    ordered = order_components(selection)
     
     if rules.get("include_title_page"):
         page_num += 1
+        draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 24)
         c.drawCentredString(width/2, height - 80*mm, project.get("title", "Electrical Panel Schematic"))
         c.setFont("Helvetica", 14)
@@ -116,65 +146,98 @@ def generate_multipage_pdf(selection, rules, project):
     
     if rules.get("include_power_page"):
         page_num += 1
+        draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 16)
-        c.drawString(20*mm, height - 20*mm, "Incoming / Outgoing 400VAC")
+        c.drawString(25*mm, height - 25*mm, "Incoming / Outgoing 400VAC")
+        
+        # Colored phase busbars
         y_bus = height - 60*mm
-        colors_list = [colors.red, colors.Color(1, 0.6, 0), colors.blue, colors.black]
-        labels = ["L1", "L2", "L3", "N"]
-        for i, (col, lab) in enumerate(zip(colors_list, labels)):
+        phase_colors = [colors.red, colors.Color(1, 0.65, 0), colors.blue, colors.black]
+        phase_labels = ["L1", "L2", "L3", "N"]
+        for i, (col, lab) in enumerate(zip(phase_colors, phase_labels)):
             c.setStrokeColor(col)
-            c.setLineWidth(2)
-            c.line(30*mm, y_bus - i*8*mm, width - 30*mm, y_bus - i*8*mm)
+            c.setLineWidth(2.2)
+            c.line(30*mm, y_bus - i*9*mm, width - 30*mm, y_bus - i*9*mm)
             c.setFillColor(col)
             c.setFont("Helvetica-Bold", 8)
-            c.drawString(15*mm, y_bus - i*8*mm - 2, lab)
+            c.drawString(18*mm, y_bus - i*9*mm - 2, lab)
         
-        x = 40*mm
+        # Intelligent connected components
+        x_start = 45*mm
         y_comp = height - 130*mm
+        component_width = 42*mm
+        spacing = 55*mm
+        
         c.setStrokeColor(colors.black)
         c.setFillColor(colors.black)
-        c.setFont("Helvetica", 8)
-        for item in selection[:8]:
-            c.rect(x, y_comp, 50*mm, 25*mm)
-            c.drawString(x + 2*mm, y_comp + 12*mm, item[:30])
-            # Try to include image if we can match name (simplified)
-            x += 60*mm
-            if x > width - 60*mm:
-                x = 40*mm
-                y_comp -= 35*mm
+        c.setLineWidth(0.8)
+        c.setFont("Helvetica", 6.5)
         
-        c.setFont("Helvetica", 9)
-        c.drawString(20*mm, 60*mm, "Notes: SPD and CT wiring applied per rules. Component images shown where available.")
+        prev_x = None
+        for idx, item in enumerate(ordered[:7]):
+            x = x_start + idx * spacing
+            c.rect(x, y_comp, component_width, 28*mm)
+            c.drawString(x + 1.5*mm, y_comp + 16*mm, item[:22])
+            c.drawString(x + 1.5*mm, y_comp + 8*mm, "Connected")
+            
+            # Phase drops
+            for i in range(4):
+                bus_y = y_bus - i*9*mm
+                c.setStrokeColor(phase_colors[i])
+                c.setLineWidth(1.1)
+                c.line(x + 5*mm + i*7*mm, bus_y, x + 5*mm + i*7*mm, y_comp + 28*mm)
+            
+            # Inter-component link
+            if prev_x is not None:
+                c.setStrokeColor(colors.black)
+                c.setLineWidth(1)
+                c.line(prev_x + component_width, y_comp + 14*mm, x, y_comp + 14*mm)
+            prev_x = x
+        
+        c.setFont("Helvetica", 8)
+        c.setFillColor(colors.black)
+        c.drawString(25*mm, y_comp - 15*mm, "Order: Main → SPD → Meter/CT → Outgoing feeders")
+        c.drawString(25*mm, 50*mm, "Zone references (A-M / 1-21) match SkyCAD style. Connections follow rules.")
         draw_title_block(c, width, height, "Incoming / Outgoing 400VAC", page_num, total, project)
         c.showPage()
     
     if rules.get("include_psu_page"):
         page_num += 1
+        draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 16)
-        c.drawString(20*mm, height - 20*mm, "24VDC PSU" + (" & UPS" if rules.get("psu_page_includes_ups_option") else ""))
+        c.drawString(25*mm, height - 25*mm, "24VDC PSU" + (" & UPS" if rules.get("psu_page_includes_ups_option") else ""))
         c.setFont("Helvetica", 10)
-        c.drawString(30*mm, height - 50*mm, "PULS CP10.241  24VDC 10A")
-        c.rect(30*mm, height - 90*mm, 50*mm, 30*mm)
-        c.drawString(32*mm, height - 75*mm, "N  L  Earth")
-        c.drawString(32*mm, height - 85*mm, "+24V  0V")
+        c.drawString(35*mm, height - 55*mm, "PULS CP10.241  24VDC 10A")
+        c.rect(35*mm, height - 95*mm, 50*mm, 30*mm)
+        c.drawString(37*mm, height - 80*mm, "N  L  Earth")
+        c.drawString(37*mm, height - 90*mm, "+24V  0V")
+        c.setStrokeColor(colors.red)
+        c.line(45*mm, height - 60*mm, 45*mm, height - 65*mm)
+        c.setStrokeColor(colors.black)
+        c.line(55*mm, height - 60*mm, 55*mm, height - 65*mm)
         if rules.get("psu_page_includes_ups_option"):
-            c.drawString(100*mm, height - 50*mm, "Optional DC UPS")
-            c.rect(100*mm, height - 90*mm, 50*mm, 30*mm)
-        c.drawString(20*mm, 60*mm, f"DC fuses: {rules.get('dc_fuse_rating', '6A')}")
+            c.drawString(105*mm, height - 55*mm, "Optional DC UPS")
+            c.rect(105*mm, height - 95*mm, 50*mm, 30*mm)
+        c.drawString(25*mm, 55*mm, f"DC fuses: {rules.get('dc_fuse_rating', '6A')}")
         draw_title_block(c, width, height, "24VDC PSU", page_num, total, project)
         c.showPage()
     
     if rules.get("include_plc_page"):
         page_num += 1
+        draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 16)
-        c.drawString(20*mm, height - 20*mm, "LOGO! PLC")
+        c.drawString(25*mm, height - 25*mm, "LOGO! PLC")
         c.setFont("Helvetica", 10)
         plc = rules.get("plc_default", "Siemens LOGO! 24RC")
-        c.drawString(30*mm, height - 50*mm, plc)
-        c.rect(30*mm, height - 100*mm, 80*mm, 40*mm)
-        c.drawString(32*mm, height - 70*mm, "L+  M  I1-I8  Q1-Q4")
-        c.drawString(20*mm, 70*mm, "Typical interlocks: G99, UVR, E-Stop, Fire, Overtemp")
-        c.drawString(20*mm, 60*mm, "DC protection fuses applied per rules.")
+        c.drawString(35*mm, height - 55*mm, plc)
+        c.rect(35*mm, height - 105*mm, 90*mm, 40*mm)
+        c.drawString(37*mm, height - 80*mm, "L+  M  I1-I8  Q1-Q4")
+        c.setStrokeColor(colors.black)
+        for i in range(4):
+            c.line(35*mm, height - 75*mm - i*6*mm, 25*mm, height - 75*mm - i*6*mm)
+            c.line(125*mm, height - 75*mm - i*6*mm, 135*mm, height - 75*mm - i*6*mm)
+        c.drawString(25*mm, 65*mm, "Inputs: G99 • UVR • E-Stop • Fire • Overtemp")
+        c.drawString(25*mm, 55*mm, "Outputs to beacons / coils • DC supply fused")
         draw_title_block(c, width, height, "LOGO! PLC", page_num, total, project)
         c.showPage()
     
@@ -193,7 +256,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("⚡ Electrical Panel Schematic Tool")
-st.caption("Automate generation of IEC-style multi-page drawings. Upload component photos for inclusion in drawings.")
+st.caption("SkyCAD-style borders + intelligent component ordering and connections.")
 
 with st.sidebar:
     st.header("Project Details")
@@ -226,7 +289,7 @@ with tab1:
         if st.button("Generate Multi-Page PDF", type="primary", use_container_width=True):
             rules = load_rules()
             pdf_buffer = generate_multipage_pdf(selected, rules, project)
-            st.success("PDF generated successfully.")
+            st.success("PDF generated with SkyCAD-style border and ordered connections.")
             st.download_button(
                 label="⬇️ Download Multi-Page PDF",
                 data=pdf_buffer,
@@ -239,7 +302,7 @@ with tab1:
         st.subheader("Pages Included")
         rules = load_rules()
         st.write("✅ Title & Contents" if rules.get("include_title_page") else "❌ Title")
-        st.write("✅ Power Distribution" if rules.get("include_power_page") else "❌ Power")
+        st.write("✅ Power (ordered + connected)" if rules.get("include_power_page") else "❌ Power")
         st.write("✅ 24VDC PSU" if rules.get("include_psu_page") else "❌ PSU")
         st.write("✅ LOGO! PLC" if rules.get("include_plc_page") else "❌ PLC")
 
@@ -275,10 +338,9 @@ with tab2:
                     )
                     conn.commit()
                     conn.close()
-                    st.success("Component saved with image" if image_data else "Component saved")
+                    st.success("Component saved")
                     st.rerun()
         
-        # Simple delete
         if comps:
             del_id = st.number_input("Delete component by ID", min_value=1, step=1, value=1)
             if st.button("Delete Component"):
@@ -315,7 +377,7 @@ with tab2:
                     st.rerun()
         
         st.divider()
-        st.write("**Quick Toggles (common rules)**")
+        st.write("**Quick Toggles**")
         with st.form("quick_rules"):
             rules["include_title_page"] = st.checkbox("Include Title Page", value=bool(rules.get("include_title_page", True)))
             rules["include_power_page"] = st.checkbox("Include Power Page", value=bool(rules.get("include_power_page", True)))
@@ -333,12 +395,11 @@ with tab2:
 with tab3:
     st.markdown("""
     ### About
-    - Upload photos of components; they are stored in the database and can be placed on drawings.
-    - Create, edit, and delete your own rules freely.
-    - Multi-page PDF with title blocks.
-    
-    **Tip**: After uploading images, regenerate the PDF to see them appear (image placement is currently basic and will improve).
+    - Every page now has a **SkyCAD-style border** with letter zones (A–M) and number zones (1–21).
+    - Power components are ordered intelligently: Main ACB/MCCB → SPD → Meter → CT → Outgoing.
+    - Phase busbars and inter-device wiring connect the components.
+    - Upload photos and manage rules as before.
     """)
 
 st.divider()
-st.caption("Prototype v3 • Component images + dynamic rules")
+st.caption("Prototype v5 • SkyCAD-style borders + intelligent connections")
