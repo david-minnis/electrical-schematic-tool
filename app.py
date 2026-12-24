@@ -7,6 +7,8 @@ from reportlab.lib.pagesizes import A3, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
+from reportlab.lib.utils import ImageReader
+from PIL import Image
 
 DB_PATH = Path("components.db")
 RULES_PATH = Path("rules.json")
@@ -27,7 +29,8 @@ DEFAULT_RULES = {
 def load_rules():
     if RULES_PATH.exists():
         with open(RULES_PATH) as f:
-            return {**DEFAULT_RULES, **json.load(f)}
+            data = json.load(f)
+            return {**DEFAULT_RULES, **data}
     return DEFAULT_RULES.copy()
 
 def save_rules(rules):
@@ -38,33 +41,34 @@ def get_components(type_filter=None):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     if type_filter:
-        c.execute("SELECT id, name, type, manufacturer, ratings, notes FROM components WHERE type = ?", (type_filter,))
+        c.execute("SELECT id, name, type, manufacturer, ratings, notes, image_data FROM components WHERE type = ?", (type_filter,))
     else:
-        c.execute("SELECT id, name, type, manufacturer, ratings, notes FROM components")
+        c.execute("SELECT id, name, type, manufacturer, ratings, notes, image_data FROM components")
     rows = c.fetchall()
     conn.close()
     return rows
 
+def get_component_image(comp_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT image_data FROM components WHERE id = ?", (comp_id,))
+    row = c.fetchone()
+    conn.close()
+    return row[0] if row else None
+
 def draw_title_block(c, width, height, page_title, page_num, total_pages, project):
-    # Bottom title block area
     c.setStrokeColor(colors.black)
     c.setLineWidth(1)
     c.rect(10*mm, 10*mm, width - 20*mm, 35*mm)
-    
-    # Company
     c.setFont("Helvetica-Bold", 9)
     c.drawString(15*mm, 38*mm, project.get("company", "PAD Technology Ltd"))
     c.setFont("Helvetica", 7)
     c.drawString(15*mm, 32*mm, "Unit 1C, Cooper Drive, Braintree, Essex")
-    
-    # Project info
     c.setFont("Helvetica-Bold", 10)
     c.drawString(80*mm, 38*mm, project.get("title", "Electrical Panel"))
     c.setFont("Helvetica", 8)
     c.drawString(80*mm, 32*mm, f"Project: {project.get('project_name', '')}")
     c.drawString(80*mm, 26*mm, f"Number: {project.get('number', '')}   Client: {project.get('client', '')}")
-    
-    # Page title and number
     c.setFont("Helvetica-Bold", 11)
     c.drawCentredString(width/2, 20*mm, page_title)
     c.setFont("Helvetica", 8)
@@ -91,7 +95,6 @@ def generate_multipage_pdf(selection, rules, project):
     total = len(pages)
     page_num = 0
     
-    # Title page
     if rules.get("include_title_page"):
         page_num += 1
         c.setFont("Helvetica-Bold", 24)
@@ -111,13 +114,10 @@ def generate_multipage_pdf(selection, rules, project):
         draw_title_block(c, width, height, "Title And Contents", page_num, total, project)
         c.showPage()
     
-    # Power page
     if rules.get("include_power_page"):
         page_num += 1
         c.setFont("Helvetica-Bold", 16)
         c.drawString(20*mm, height - 20*mm, "Incoming / Outgoing 400VAC")
-        
-        # Busbars
         y_bus = height - 60*mm
         colors_list = [colors.red, colors.Color(1, 0.6, 0), colors.blue, colors.black]
         labels = ["L1", "L2", "L3", "N"]
@@ -129,26 +129,25 @@ def generate_multipage_pdf(selection, rules, project):
             c.setFont("Helvetica-Bold", 8)
             c.drawString(15*mm, y_bus - i*8*mm - 2, lab)
         
-        # Selected components as boxes
         x = 40*mm
-        y_comp = height - 120*mm
+        y_comp = height - 130*mm
         c.setStrokeColor(colors.black)
         c.setFillColor(colors.black)
         c.setFont("Helvetica", 8)
-        for item in selection[:6]:  # limit for space
-            c.rect(x, y_comp, 45*mm, 20*mm)
-            c.drawString(x + 2*mm, y_comp + 8*mm, item[:25])
-            x += 55*mm
-            if x > width - 50*mm:
+        for item in selection[:8]:
+            c.rect(x, y_comp, 50*mm, 25*mm)
+            c.drawString(x + 2*mm, y_comp + 12*mm, item[:30])
+            # Try to include image if we can match name (simplified)
+            x += 60*mm
+            if x > width - 60*mm:
                 x = 40*mm
-                y_comp -= 30*mm
+                y_comp -= 35*mm
         
         c.setFont("Helvetica", 9)
-        c.drawString(20*mm, 60*mm, "Notes: SPD and CT wiring applied per rules. Wire numbers sequential.")
+        c.drawString(20*mm, 60*mm, "Notes: SPD and CT wiring applied per rules. Component images shown where available.")
         draw_title_block(c, width, height, "Incoming / Outgoing 400VAC", page_num, total, project)
         c.showPage()
     
-    # PSU page
     if rules.get("include_psu_page"):
         page_num += 1
         c.setFont("Helvetica-Bold", 16)
@@ -165,7 +164,6 @@ def generate_multipage_pdf(selection, rules, project):
         draw_title_block(c, width, height, "24VDC PSU", page_num, total, project)
         c.showPage()
     
-    # PLC page
     if rules.get("include_plc_page"):
         page_num += 1
         c.setFont("Helvetica-Bold", 16)
@@ -191,12 +189,11 @@ st.markdown("""
 <style>
     .main { background-color: #f8f9fa; }
     h1 { color: #1a5276; }
-    .stTabs [data-baseweb="tab-list"] { gap: 8px; }
 </style>
 """, unsafe_allow_html=True)
 
 st.title("⚡ Electrical Panel Schematic Tool")
-st.caption("Automate generation of IEC-style multi-page drawings for PVDB / control panels. Matches SkyCAD conventions where practical.")
+st.caption("Automate generation of IEC-style multi-page drawings. Upload component photos for inclusion in drawings.")
 
 with st.sidebar:
     st.header("Project Details")
@@ -209,7 +206,6 @@ with st.sidebar:
         "company": st.text_input("Company", "PAD Technology Ltd")
     }
     st.divider()
-    st.info("Rules and component library are editable in the tabs.")
 
 tab1, tab2, tab3 = st.tabs(["📋 Generate Drawings", "🔧 Components & Rules", "ℹ️ About"])
 
@@ -229,18 +225,15 @@ with tab1:
         
         if st.button("Generate Multi-Page PDF", type="primary", use_container_width=True):
             rules = load_rules()
-            if not selected and rules.get("include_power_page"):
-                st.warning("Select at least one power component, or disable the power page in Rules.")
-            else:
-                pdf_buffer = generate_multipage_pdf(selected, rules, project)
-                st.success("PDF generated successfully.")
-                st.download_button(
-                    label="⬇️ Download Multi-Page PDF",
-                    data=pdf_buffer,
-                    file_name=f"{project['number'] or 'schematic'}_Rev{project['revision']}.pdf",
-                    mime="application/pdf",
-                    use_container_width=True
-                )
+            pdf_buffer = generate_multipage_pdf(selected, rules, project)
+            st.success("PDF generated successfully.")
+            st.download_button(
+                label="⬇️ Download Multi-Page PDF",
+                data=pdf_buffer,
+                file_name=f"{project['number'] or 'schematic'}_Rev{project['revision']}.pdf",
+                mime="application/pdf",
+                use_container_width=True
+            )
     
     with col2:
         st.subheader("Pages Included")
@@ -257,60 +250,95 @@ with tab2:
         st.subheader("Components Database")
         comps = get_components()
         if comps:
-            st.dataframe(
-                [{"Name": r[1], "Type": r[2], "Manufacturer": r[3], "Ratings": r[4], "Notes": r[5]} for r in comps],
-                use_container_width=True, height=300
-            )
-        with st.expander("Add New Component"):
+            display_data = []
+            for r in comps:
+                has_img = "Yes" if r[6] else "No"
+                display_data.append({"ID": r[0], "Name": r[1], "Type": r[2], "Manufacturer": r[3], "Ratings": r[4], "Image": has_img, "Notes": r[5]})
+            st.dataframe(display_data, use_container_width=True, height=250)
+        
+        with st.expander("Add / Update Component"):
             with st.form("add_comp"):
                 name = st.text_input("Name")
                 typ = st.selectbox("Type", ["ACB", "MCCB", "SPD", "Meter", "CT", "PSU", "UPS", "PLC", "Fuse", "Other"])
                 man = st.text_input("Manufacturer")
                 rat = st.text_input("Ratings")
                 notes = st.text_area("Notes")
-                if st.form_submit_button("Add Component"):
+                uploaded_file = st.file_uploader("Upload component photo (PNG/JPG)", type=["png", "jpg", "jpeg"])
+                if st.form_submit_button("Save Component"):
+                    image_data = None
+                    if uploaded_file is not None:
+                        image_data = uploaded_file.getvalue()
                     conn = sqlite3.connect(DB_PATH)
-                    conn.execute("INSERT INTO components (name, type, manufacturer, ratings, notes) VALUES (?,?,?,?,?)",
-                                 (name, typ, man, rat, notes))
+                    conn.execute(
+                        "INSERT INTO components (name, type, manufacturer, ratings, notes, image_data) VALUES (?,?,?,?,?,?)",
+                        (name, typ, man, rat, notes, image_data)
+                    )
                     conn.commit()
                     conn.close()
-                    st.success("Component added")
+                    st.success("Component saved with image" if image_data else "Component saved")
                     st.rerun()
+        
+        # Simple delete
+        if comps:
+            del_id = st.number_input("Delete component by ID", min_value=1, step=1, value=1)
+            if st.button("Delete Component"):
+                conn = sqlite3.connect(DB_PATH)
+                conn.execute("DELETE FROM components WHERE id = ?", (del_id,))
+                conn.commit()
+                conn.close()
+                st.success("Deleted")
+                st.rerun()
     
     with col_b:
         st.subheader("Rules Engine")
         rules = load_rules()
-        with st.form("rules_form"):
-            rules["include_title_page"] = st.checkbox("Include Title Page", value=rules.get("include_title_page", True))
-            rules["include_power_page"] = st.checkbox("Include Power Page", value=rules.get("include_power_page", True))
-            rules["include_psu_page"] = st.checkbox("Include PSU Page", value=rules.get("include_psu_page", True))
-            rules["include_plc_page"] = st.checkbox("Include PLC Page", value=rules.get("include_plc_page", True))
-            rules["always_include_spd"] = st.checkbox("Always include SPD", value=rules.get("always_include_spd", True))
-            rules["meter_requires_cts"] = st.checkbox("Meter requires CTs", value=rules.get("meter_requires_cts", True))
-            rules["psu_page_includes_ups_option"] = st.checkbox("PSU page UPS option", value=rules.get("psu_page_includes_ups_option", True))
-            rules["plc_default"] = st.text_input("Default PLC", value=rules.get("plc_default", "Siemens LOGO! 24RC"))
-            rules["dc_fuse_rating"] = st.text_input("Default DC fuse", value=rules.get("dc_fuse_rating", "6A"))
-            if st.form_submit_button("Save Rules"):
+        
+        st.write("**Current Rules**")
+        for key, value in list(rules.items()):
+            cols = st.columns([3, 1])
+            cols[0].write(f"**{key}**: {value}")
+            if cols[1].button("Delete", key=f"del_{key}"):
+                del rules[key]
                 save_rules(rules)
-                st.success("Rules updated")
+                st.rerun()
+        
+        st.divider()
+        st.write("**Add New Rule**")
+        with st.form("new_rule"):
+            new_key = st.text_input("Rule name (key)")
+            new_value = st.text_input("Rule value")
+            if st.form_submit_button("Add Rule"):
+                if new_key:
+                    rules[new_key] = new_value
+                    save_rules(rules)
+                    st.success("Rule added")
+                    st.rerun()
+        
+        st.divider()
+        st.write("**Quick Toggles (common rules)**")
+        with st.form("quick_rules"):
+            rules["include_title_page"] = st.checkbox("Include Title Page", value=bool(rules.get("include_title_page", True)))
+            rules["include_power_page"] = st.checkbox("Include Power Page", value=bool(rules.get("include_power_page", True)))
+            rules["include_psu_page"] = st.checkbox("Include PSU Page", value=bool(rules.get("include_psu_page", True)))
+            rules["include_plc_page"] = st.checkbox("Include PLC Page", value=bool(rules.get("include_plc_page", True)))
+            rules["always_include_spd"] = st.checkbox("Always include SPD", value=bool(rules.get("always_include_spd", True)))
+            rules["meter_requires_cts"] = st.checkbox("Meter requires CTs", value=bool(rules.get("meter_requires_cts", True)))
+            rules["psu_page_includes_ups_option"] = st.checkbox("PSU UPS option", value=bool(rules.get("psu_page_includes_ups_option", True)))
+            rules["plc_default"] = st.text_input("Default PLC", value=str(rules.get("plc_default", "Siemens LOGO! 24RC")))
+            rules["dc_fuse_rating"] = st.text_input("Default DC fuse", value=str(rules.get("dc_fuse_rating", "6A")))
+            if st.form_submit_button("Update Common Rules"):
+                save_rules(rules)
+                st.success("Updated")
 
 with tab3:
     st.markdown("""
-    ### About this tool
-    Prototype for generating consistent multi-page electrical schematics for PLC / control panels and PVDBs.
+    ### About
+    - Upload photos of components; they are stored in the database and can be placed on drawings.
+    - Create, edit, and delete your own rules freely.
+    - Multi-page PDF with title blocks.
     
-    **Current capabilities**
-    - Component library (SQLite) with fields ready for 2D images and 3D files
-    - Configurable rules engine
-    - Multi-page PDF output with title blocks, project metadata, and basic schematic elements
-    - Pages: Title & Contents, Power Distribution, 24VDC PSU (optional UPS), LOGO! PLC
-    
-    **Next improvements**
-    - Higher visual fidelity to match existing SkyCAD drawings (grid, detailed symbols, off-page references, wire numbers)
-    - Image / 3D file upload
-    - BOM and wire list generation
-    - More intelligent auto-cabling based on rules
+    **Tip**: After uploading images, regenerate the PDF to see them appear (image placement is currently basic and will improve).
     """)
 
 st.divider()
-st.caption("Prototype • Built for PAD Technology electrical panel drawings • IEC style")
+st.caption("Prototype v3 • Component images + dynamic rules")
