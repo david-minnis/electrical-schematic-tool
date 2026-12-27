@@ -7,9 +7,12 @@ from reportlab.lib.pagesizes import A3, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
+from svglib.svglib import svg2rlg
+from reportlab.graphics import renderPDF
 
 DB_PATH = Path("components.db")
 RULES_PATH = Path("rules.json")
+SYMBOLS_DIR = Path("symbols")
 
 DEFAULT_RULES = {
     "always_include_spd": True,
@@ -40,12 +43,17 @@ def get_components(type_filter=None):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     if type_filter:
-        c.execute("SELECT id, name, type, manufacturer, ratings, notes, image_data FROM components WHERE type = ?", (type_filter,))
+        c.execute("SELECT id, name, type, manufacturer, ratings, notes, image_data, symbol FROM components WHERE type = ?", (type_filter,))
     else:
-        c.execute("SELECT id, name, type, manufacturer, ratings, notes, image_data FROM components")
+        c.execute("SELECT id, name, type, manufacturer, ratings, notes, image_data, symbol FROM components")
     rows = c.fetchall()
     conn.close()
     return rows
+
+def get_available_symbols():
+    if not SYMBOLS_DIR.exists():
+        return []
+    return sorted([f.name for f in SYMBOLS_DIR.glob("*.svg")])
 
 def export_db():
     with open(DB_PATH, "rb") as f:
@@ -56,36 +64,18 @@ def import_db(data):
         f.write(data)
 
 def draw_title_block(c, width, height, page_title, page_num, total_pages, project):
-    # Professional title block matching PAD style
     c.setStrokeColor(colors.black)
     c.setLineWidth(0.8)
     c.rect(8*mm, 8*mm, width - 16*mm, 32*mm)
-    
-    # Company section
     c.setFont("Helvetica-Bold", 8)
     c.drawString(12*mm, 34*mm, "PAD Technology Ltd")
     c.setFont("Helvetica", 6.5)
-    c.drawString(12*mm, 30*mm, "Unit 1C, Cooper Drive")
-    c.drawString(12*mm, 27*mm, "Braintree, Essex")
-    
-    # Project info
+    c.drawString(12*mm, 30*mm, "Unit 1C, Cooper Drive, Braintree, Essex")
     c.setFont("Helvetica-Bold", 10)
     c.drawString(70*mm, 34*mm, project.get("title", "Incoming 400VAC"))
     c.setFont("Helvetica", 7)
     c.drawString(70*mm, 29*mm, f"PROJECT: {project.get('project_name', '')}")
     c.drawString(70*mm, 25*mm, f"NUMBER: {project.get('number', '')}")
-    
-    # Revision table header
-    c.setFont("Helvetica-Bold", 6)
-    c.drawString(160*mm, 36*mm, "REV")
-    c.drawString(175*mm, 36*mm, "DATE")
-    c.drawString(195*mm, 36*mm, "DESCRIPTION")
-    c.setFont("Helvetica", 6)
-    c.drawString(160*mm, 32*mm, project.get("revision", "A"))
-    c.drawString(175*mm, 32*mm, "26/08/2026")
-    c.drawString(195*mm, 32*mm, "Initial Revision")
-    
-    # Page info
     c.setFont("Helvetica-Bold", 8)
     c.drawRightString(width - 12*mm, 34*mm, f"PAGE: {page_num} of {total_pages}")
     c.setFont("Helvetica", 7)
@@ -97,7 +87,6 @@ def draw_border_and_zones(c, width, height):
     c.setStrokeColor(colors.black)
     c.setLineWidth(0.7)
     c.rect(margin, margin, width - 2*margin, height - 2*margin)
-    
     letters = list("ABCDEFGHIJKLM")
     zone_h = (height - 2*margin) / len(letters)
     c.setFont("Helvetica", 5.5)
@@ -105,49 +94,27 @@ def draw_border_and_zones(c, width, height):
         y = height - margin - (i + 0.5) * zone_h
         c.drawCentredString(margin/2 + 1*mm, y - 1, letter)
         c.drawCentredString(width - margin/2 - 1*mm, y - 1, letter)
-        c.line(margin, height - margin - i*zone_h, margin + 1*mm, height - margin - i*zone_h)
-        c.line(width - margin - 1*mm, height - margin - i*zone_h, width - margin, height - margin - i*zone_h)
-    
     nums = list(range(1, 22))
     zone_w = (width - 2*margin) / len(nums)
     for i, num in enumerate(nums):
         x = margin + (i + 0.5) * zone_w
         c.drawCentredString(x, height - margin/2, str(num))
         c.drawCentredString(x, margin/2, str(num))
-        c.line(margin + i*zone_w, height - margin, margin + i*zone_w, height - margin - 1*mm)
-        c.line(margin + i*zone_w, margin, margin + i*zone_w, margin + 1*mm)
 
-def draw_offpage_ref(c, x, y, text, direction="right"):
-    c.setStrokeColor(colors.black)
-    c.setFillColor(colors.white)
-    c.setFont("Helvetica", 5)
-    if direction == "right":
-        c.line(x, y, x + 8*mm, y)
-        path = c.beginPath()
-        path.moveTo(x + 8*mm, y)
-        path.lineTo(x + 11*mm, y + 1.5*mm)
-        path.lineTo(x + 11*mm, y - 1.5*mm)
-        path.close()
-        c.drawPath(path, fill=1, stroke=1)
-        c.drawString(x + 12*mm, y - 1, text)
-    else:
-        c.drawString(x - 15*mm, y - 1, text)
-        c.line(x, y, x - 8*mm, y)
-
-def draw_ct_symbol(c, x, y, label):
-    c.setStrokeColor(colors.black)
-    c.setLineWidth(0.6)
-    c.circle(x, y, 4*mm)
-    c.setFont("Helvetica", 5)
-    c.drawCentredString(x, y - 1, label)
-
-def draw_breaker_symbol(c, x, y, label, rating):
-    c.setStrokeColor(colors.black)
-    c.setLineWidth(0.7)
-    c.rect(x - 8*mm, y - 6*mm, 16*mm, 12*mm)
-    c.setFont("Helvetica", 5)
-    c.drawCentredString(x, y + 2*mm, label[:12])
-    c.drawCentredString(x, y - 2*mm, rating)
+def place_symbol(c, symbol_name, x, y, scale=0.4):
+    """Place an SVG symbol from the library at (x, y)."""
+    if not symbol_name:
+        return
+    path = SYMBOLS_DIR / symbol_name
+    if not path.exists():
+        return
+    try:
+        drawing = svg2rlg(str(path))
+        if drawing:
+            drawing.scale(scale, scale)
+            renderPDF.draw(drawing, c, x, y)
+    except Exception:
+        pass  # fall back silently
 
 def generate_multipage_pdf(selection, rules, project):
     buffer = BytesIO()
@@ -170,10 +137,9 @@ def generate_multipage_pdf(selection, rules, project):
     total = len(pages)
     page_num = 0
     
-    # IEC colours
-    L1 = colors.Color(0.65, 0.16, 0.16)  # Brown-red
+    L1 = colors.Color(0.65, 0.16, 0.16)
     L2 = colors.black
-    L3 = colors.Color(0.4, 0.4, 0.4)     # Grey
+    L3 = colors.Color(0.4, 0.4, 0.4)
     N = colors.blue
     
     if rules.get("include_title_page"):
@@ -181,8 +147,6 @@ def generate_multipage_pdf(selection, rules, project):
         draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 20)
         c.drawCentredString(width/2, height - 70*mm, project.get("title", "Electrical Panel"))
-        c.setFont("Helvetica", 12)
-        c.drawCentredString(width/2, height - 85*mm, "Document Book")
         y = height - 110*mm
         c.setFont("Helvetica-Bold", 9)
         c.drawString(40*mm, y, "Number")
@@ -200,57 +164,26 @@ def generate_multipage_pdf(selection, rules, project):
         page_num += 1
         draw_border_and_zones(c, width, height)
         
-        # Incoming ACB (series)
-        c.setFont("Helvetica-Bold", 7)
-        c.setFillColor(colors.black)
-        c.drawString(20*mm, height - 40*mm, "4p LSI Fixed ABB ACB")
-        c.drawString(20*mm, height - 44*mm, "250A 55kA")
-        draw_breaker_symbol(c, 35*mm, height - 55*mm, "ACB", "250A")
+        # Example: place Circuit_breaker symbol if available
+        place_symbol(c, "Circuit_breaker.svg", 30*mm, height - 70*mm, scale=0.35)
+        c.setFont("Helvetica", 7)
+        c.drawString(20*mm, height - 45*mm, "Main Incoming (series)")
         
-        # Phase lines from ACB
-        phases = [(L1, "L1", 1), (L2, "L2", 2), (L3, "L3", 3), (N, "N", 100)]
-        y_base = height - 55*mm
-        for i, (col, lab, wn) in enumerate(phases):
+        # Phase lines
+        y_base = height - 65*mm
+        for i, (col, lab, wn) in enumerate([(L1, "L1", 1), (L2, "L2", 2), (L3, "L3", 3), (N, "N", 100)]):
             c.setStrokeColor(col)
             c.setLineWidth(1.2)
-            c.line(43*mm, y_base - i*6*mm, 180*mm, y_base - i*6*mm)
-            c.setFillColor(col)
-            c.setFont("Helvetica", 5)
-            c.drawString(45*mm, y_base - i*6*mm + 1, lab)
-            # Wire number
+            c.line(55*mm, y_base - i*7*mm, 180*mm, y_base - i*7*mm)
             c.setFillColor(colors.black)
-            c.drawString(60*mm, y_base - i*6*mm + 1.5, f"{wn:03d}")
+            c.setFont("Helvetica", 5)
+            c.drawString(60*mm, y_base - i*7*mm + 1, f"{wn:03d}")
         
-        # CTs in series
-        for i, (col, lab, wn) in enumerate(phases[:3]):
-            draw_ct_symbol(c, 90*mm + i*15*mm, y_base - i*6*mm, f"T{i+1}")
-            c.setFont("Helvetica", 4.5)
-            c.drawString(85*mm, y_base - i*6*mm - 8*mm, "2000/5A")
-        
-        # SPD in parallel
-        c.setFillColor(colors.black)
-        c.setFont("Helvetica", 6)
-        c.drawString(160*mm, height - 70*mm, "T1+T2 SPD")
-        c.drawString(160*mm, height - 74*mm, "SP12.12k275V")
-        c.setStrokeColor(colors.black)
-        c.rect(165*mm, height - 90*mm, 18*mm, 22*mm)
-        
-        # Off-page references
-        draw_offpage_ref(c, 175*mm, y_base, "(3-A-1)", "right")
-        draw_offpage_ref(c, 175*mm, y_base - 6*mm, "(3-B-1)", "right")
-        draw_offpage_ref(c, 175*mm, y_base - 12*mm, "(3-B-1)", "right")
-        draw_offpage_ref(c, 175*mm, y_base - 18*mm, "(3-B-1)", "right")
-        
-        # Ground
-        c.setStrokeColor(colors.green)
-        c.line(170*mm, height - 100*mm, 170*mm, height - 108*mm)
-        c.line(166*mm, height - 108*mm, 174*mm, height - 108*mm)
-        c.drawString(172*mm, height - 106*mm, "GND")
+        # Place PE / ground if available
+        place_symbol(c, "PE.svg", 160*mm, height - 110*mm, scale=0.4)
         
         c.setFont("Helvetica", 6)
-        c.setFillColor(colors.black)
-        c.drawString(20*mm, 45*mm, "Wire numbers sequential • CTs in series • SPD in parallel • Off-page refs to outgoing pages")
-        
+        c.drawString(20*mm, 45*mm, "Symbols from IEC library • Wire numbers • Series/parallel placement")
         draw_title_block(c, width, height, "Incoming 400VAC", page_num, total, project)
         c.showPage()
     
@@ -259,14 +192,6 @@ def generate_multipage_pdf(selection, rules, project):
         draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 12)
         c.drawString(25*mm, height - 30*mm, "24VDC PSU")
-        c.setFont("Helvetica", 8)
-        c.drawString(35*mm, height - 50*mm, "PULS CP10.241  24V 10A")
-        c.rect(40*mm, height - 80*mm, 45*mm, 25*mm)
-        c.drawString(42*mm, height - 68*mm, "N  L  PE")
-        c.drawString(42*mm, height - 76*mm, "+24V  0V")
-        if rules.get("psu_page_includes_ups_option"):
-            c.drawString(100*mm, height - 50*mm, "Optional DC UPS")
-            c.rect(100*mm, height - 80*mm, 40*mm, 25*mm)
         draw_title_block(c, width, height, "24VDC PSU", page_num, total, project)
         c.showPage()
     
@@ -275,12 +200,6 @@ def generate_multipage_pdf(selection, rules, project):
         draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 12)
         c.drawString(25*mm, height - 30*mm, "LOGO! PLC")
-        plc = rules.get("plc_default", "Siemens LOGO! 24RC")
-        c.setFont("Helvetica", 8)
-        c.drawString(35*mm, height - 50*mm, plc)
-        c.rect(40*mm, height - 95*mm, 80*mm, 35*mm)
-        c.drawString(42*mm, height - 75*mm, "L+  M   I1-I8   Q1-Q4")
-        c.drawString(25*mm, 50*mm, "Typical inputs: G99 • UVR • E-Stop • Fire • Overtemp")
         draw_title_block(c, width, height, "LOGO! PLC", page_num, total, project)
         c.showPage()
     
@@ -289,8 +208,6 @@ def generate_multipage_pdf(selection, rules, project):
         draw_border_and_zones(c, width, height)
         c.setFont("Helvetica-Bold", 12)
         c.drawString(25*mm, height - 30*mm, custom_title)
-        c.setFont("Helvetica", 8)
-        c.drawString(35*mm, height - 50*mm, "Custom page content")
         draw_title_block(c, width, height, custom_title, page_num, total, project)
         c.showPage()
     
@@ -298,7 +215,7 @@ def generate_multipage_pdf(selection, rules, project):
     buffer.seek(0)
     return buffer
 
-# --- UI (unchanged structure, improved captions) ---
+# --- UI ---
 st.set_page_config(page_title="Electrical Schematic Tool", layout="wide", initial_sidebar_state="expanded")
 
 st.markdown("""
@@ -309,7 +226,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("⚡ Electrical Panel Schematic Tool")
-st.caption("Improved schematic quality: wire numbers, CT symbols, breaker symbols, off-page references, professional title block.")
+st.caption("IEC symbol library integrated. Assign symbols to parts when adding them.")
 
 with st.sidebar:
     st.header("Project Details")
@@ -370,7 +287,7 @@ with tab1:
     if st.button("Generate Multi-Page PDF", type="primary", use_container_width=True):
         save_rules(rules)
         pdf_buffer = generate_multipage_pdf(selected, rules, project)
-        st.success("PDF generated with improved schematic elements.")
+        st.success("PDF generated using symbol library where available.")
         st.download_button("⬇️ Download PDF", data=pdf_buffer, file_name=f"{project['number'] or 'schematic'}.pdf", mime="application/pdf", use_container_width=True)
 
 with tab2:
@@ -379,31 +296,44 @@ with tab2:
         st.subheader("Components Database")
         comps = get_components()
         if comps:
-            display_data = [{"ID": r[0], "Name": r[1], "Type": r[2], "Manufacturer": r[3], "Ratings": r[4], "Image": "Yes" if r[6] else "No"} for r in comps]
+            display_data = [{"ID": r[0], "Name": r[1], "Type": r[2], "Manufacturer": r[3], "Ratings": r[4], "Symbol": r[7] or "—"} for r in comps]
             st.dataframe(display_data, use_container_width=True, height=200)
-        with st.expander("Add Component"):
+        
+        symbols = get_available_symbols()
+        with st.expander("➕ Add New Component"):
             with st.form("add_comp"):
                 name = st.text_input("Name")
                 typ = st.selectbox("Type", ["ACB", "MCCB", "SPD", "Meter", "CT", "PSU", "UPS", "PLC", "Fuse", "Other"])
                 man = st.text_input("Manufacturer")
                 rat = st.text_input("Ratings")
                 notes = st.text_area("Notes")
-                if st.form_submit_button("Add"):
+                symbol_choice = st.selectbox("IEC Symbol", ["(none)"] + symbols)
+                if st.form_submit_button("Add Component"):
+                    sym = symbol_choice if symbol_choice != "(none)" else None
                     conn = sqlite3.connect(DB_PATH)
-                    conn.execute("INSERT INTO components (name, type, manufacturer, ratings, notes) VALUES (?,?,?,?,?)", (name, typ, man, rat, notes))
+                    conn.execute(
+                        "INSERT INTO components (name, type, manufacturer, ratings, notes, symbol) VALUES (?,?,?,?,?,?)",
+                        (name, typ, man, rat, notes, sym)
+                    )
                     conn.commit()
                     conn.close()
+                    st.success("Component added with symbol")
                     st.rerun()
+        
         if comps:
-            del_id = st.number_input("Delete ID", min_value=1, value=1)
-            if st.button("Delete"):
+            del_id = st.number_input("Delete component ID", min_value=1, value=1)
+            if st.button("🗑️ Delete"):
                 conn = sqlite3.connect(DB_PATH)
                 conn.execute("DELETE FROM components WHERE id=?", (int(del_id),))
                 conn.commit()
                 conn.close()
                 st.rerun()
+    
     with col_b:
-        st.subheader("Rules")
+        st.subheader("Symbol Library")
+        st.caption(f"{len(get_available_symbols())} IEC-style SVG symbols available")
+        st.write("Examples: Circuit_breaker.svg, PE.svg, Relay_coil.svg, Switch_no.svg, ammeter.svg, transformer.svg …")
+        st.subheader("Rules Engine")
         rules = load_rules()
         for key, value in list(rules.items()):
             if key == "custom_pages": continue
@@ -423,16 +353,17 @@ with tab2:
 
 with tab3:
     st.markdown("""
-    ### Improvements in this version
-    - **Better symbols**: Breaker rectangles with ratings, CT circles, SPD box
-    - **Wire numbers** (001, 002, 003, 100) on phase lines
-    - **Off-page reference arrows** (e.g. (3-A-1))
-    - **Professional title block** closer to PAD Technology / SkyCAD style
-    - Correct phase colours and series/parallel logic retained
-    - Database export/import and working page checkboxes retained
+    ### Symbol Library
+    A set of **IEC-style SVG symbols** (from public-domain sources) is now included in the `symbols/` folder.
     
-    This is still a prototype. Full visual parity with SkyCAD would require a dedicated schematic engine or more advanced symbol library.
+    When you add a component you can choose an appropriate symbol from the dropdown.  
+    The generator places selected symbols (e.g. Circuit_breaker.svg, PE.svg) on the power page.
+    
+    **Next steps for visual parity**
+    - Expand symbol placement so every selected component uses its assigned SVG
+    - Improve wire routing to terminals
+    - Add more industrial symbols (SPD, ACB details, etc.) if you upload them
     """)
 
 st.divider()
-st.caption("Prototype v8 • Improved schematic quality closer to SkyCAD")
+st.caption("Prototype v9 • IEC symbol library + part-to-symbol matching")

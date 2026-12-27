@@ -1,3 +1,4 @@
 streamlit==1.65.0
 svgwrite==1.4.3
 reportlab==5.0.0
+svglib
