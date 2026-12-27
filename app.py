@@ -9,8 +9,6 @@ from reportlab.pdfgen import canvas
 from reportlab.lib import colors
 from svglib.svglib import svg2rlg
 from reportlab.graphics import renderPDF
-import cairosvg
-from PIL import Image
 
 DB_PATH = Path("components.db")
 RULES_PATH = Path("rules.json")
@@ -62,15 +60,8 @@ def get_symbols():
     return rows
 
 def get_symbol_thumbnail(filename, size=80):
-    """Generate a PNG thumbnail from SVG for display."""
-    path = SYMBOLS_DIR / filename
-    if not path.exists():
-        return None
-    try:
-        png_bytes = cairosvg.svg2png(url=str(path), output_width=size, output_height=size)
-        return png_bytes
-    except Exception:
-        return None
+    """Thumbnail generation disabled (cairosvg not available on Streamlit Cloud)."""
+    return None
 
 def export_db():
     with open(DB_PATH, "rb") as f:
