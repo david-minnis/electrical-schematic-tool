@@ -9,10 +9,13 @@ from reportlab.pdfgen import canvas
 from reportlab.lib import colors
 from svglib.svglib import svg2rlg
 from reportlab.graphics import renderPDF
+import cairosvg
+from PIL import Image
 
 DB_PATH = Path("components.db")
 RULES_PATH = Path("rules.json")
 SYMBOLS_DIR = Path("symbols")
+LOGO_PATH = Path("pad_logo.png")
 
 DEFAULT_RULES = {
     "always_include_spd": True,
@@ -50,10 +53,24 @@ def get_components(type_filter=None):
     conn.close()
     return rows
 
-def get_available_symbols():
-    if not SYMBOLS_DIR.exists():
-        return []
-    return sorted([f.name for f in SYMBOLS_DIR.glob("*.svg")])
+def get_symbols():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT id, name, filename, description FROM symbols ORDER BY name")
+    rows = c.fetchall()
+    conn.close()
+    return rows
+
+def get_symbol_thumbnail(filename, size=80):
+    """Generate a PNG thumbnail from SVG for display."""
+    path = SYMBOLS_DIR / filename
+    if not path.exists():
+        return None
+    try:
+        png_bytes = cairosvg.svg2png(url=str(path), output_width=size, output_height=size)
+        return png_bytes
+    except Exception:
+        return None
 
 def export_db():
     with open(DB_PATH, "rb") as f:
@@ -102,7 +119,6 @@ def draw_border_and_zones(c, width, height):
         c.drawCentredString(x, margin/2, str(num))
 
 def place_symbol(c, symbol_name, x, y, scale=0.4):
-    """Place an SVG symbol from the library at (x, y)."""
     if not symbol_name:
         return
     path = SYMBOLS_DIR / symbol_name
@@ -114,7 +130,7 @@ def place_symbol(c, symbol_name, x, y, scale=0.4):
             drawing.scale(scale, scale)
             renderPDF.draw(drawing, c, x, y)
     except Exception:
-        pass  # fall back silently
+        pass
 
 def generate_multipage_pdf(selection, rules, project):
     buffer = BytesIO()
@@ -137,17 +153,20 @@ def generate_multipage_pdf(selection, rules, project):
     total = len(pages)
     page_num = 0
     
-    L1 = colors.Color(0.65, 0.16, 0.16)
-    L2 = colors.black
-    L3 = colors.Color(0.4, 0.4, 0.4)
-    N = colors.blue
-    
     if rules.get("include_title_page"):
         page_num += 1
         draw_border_and_zones(c, width, height)
-        c.setFont("Helvetica-Bold", 20)
-        c.drawCentredString(width/2, height - 70*mm, project.get("title", "Electrical Panel"))
-        y = height - 110*mm
+        # Large logo if available
+        if LOGO_PATH.exists():
+            try:
+                c.drawImage(str(LOGO_PATH), width/2 - 40*mm, height - 90*mm, width=80*mm, height=40*mm, preserveAspectRatio=True, mask='auto')
+            except Exception:
+                pass
+        c.setFont("Helvetica-Bold", 22)
+        c.drawCentredString(width/2, height - 100*mm, project.get("title", "Electrical Panel Schematic"))
+        c.setFont("Helvetica", 12)
+        c.drawCentredString(width/2, height - 112*mm, "Document Book")
+        y = height - 130*mm
         c.setFont("Helvetica-Bold", 9)
         c.drawString(40*mm, y, "Number")
         c.drawString(70*mm, y, "Title")
@@ -163,27 +182,20 @@ def generate_multipage_pdf(selection, rules, project):
     if rules.get("include_power_page"):
         page_num += 1
         draw_border_and_zones(c, width, height)
-        
-        # Example: place Circuit_breaker symbol if available
         place_symbol(c, "Circuit_breaker.svg", 30*mm, height - 70*mm, scale=0.35)
         c.setFont("Helvetica", 7)
         c.drawString(20*mm, height - 45*mm, "Main Incoming (series)")
-        
-        # Phase lines
         y_base = height - 65*mm
-        for i, (col, lab, wn) in enumerate([(L1, "L1", 1), (L2, "L2", 2), (L3, "L3", 3), (N, "N", 100)]):
+        for i, (col, lab, wn) in enumerate([(colors.Color(0.65, 0.16, 0.16), "L1", 1), (colors.black, "L2", 2), (colors.Color(0.4, 0.4, 0.4), "L3", 3), (colors.blue, "N", 100)]):
             c.setStrokeColor(col)
             c.setLineWidth(1.2)
             c.line(55*mm, y_base - i*7*mm, 180*mm, y_base - i*7*mm)
             c.setFillColor(colors.black)
             c.setFont("Helvetica", 5)
             c.drawString(60*mm, y_base - i*7*mm + 1, f"{wn:03d}")
-        
-        # Place PE / ground if available
         place_symbol(c, "PE.svg", 160*mm, height - 110*mm, scale=0.4)
-        
         c.setFont("Helvetica", 6)
-        c.drawString(20*mm, 45*mm, "Symbols from IEC library • Wire numbers • Series/parallel placement")
+        c.drawString(20*mm, 45*mm, "Symbols from library • Wire numbers • Series/parallel")
         draw_title_block(c, width, height, "Incoming 400VAC", page_num, total, project)
         c.showPage()
     
@@ -226,7 +238,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("⚡ Electrical Panel Schematic Tool")
-st.caption("IEC symbol library integrated. Assign symbols to parts when adding them.")
+st.caption("Editable symbol library with thumbnails • Large logo on title page")
 
 with st.sidebar:
     st.header("Project Details")
@@ -239,6 +251,15 @@ with st.sidebar:
         "company": st.text_input("Company", "PAD Technology Ltd")
     }
     st.divider()
+    st.subheader("Company Logo")
+    logo_file = st.file_uploader("Upload PAD Technology logo (PNG)", type=["png"])
+    if logo_file is not None:
+        with open(LOGO_PATH, "wb") as f:
+            f.write(logo_file.getvalue())
+        st.success("Logo saved – it will appear large on the title page")
+    if LOGO_PATH.exists():
+        st.image(str(LOGO_PATH), width=120)
+    st.divider()
     st.subheader("Database Backup")
     st.download_button("⬇️ Export Components DB", data=export_db(), file_name="components.db", mime="application/octet-stream", use_container_width=True)
     uploaded_db = st.file_uploader("⬆️ Import Components DB", type=["db"])
@@ -248,7 +269,7 @@ with st.sidebar:
             st.success("Database restored – refresh")
             st.rerun()
 
-tab1, tab2, tab3 = st.tabs(["📋 Generate Drawings", "🔧 Components & Rules", "ℹ️ About"])
+tab1, tab2, tab3, tab4 = st.tabs(["📋 Generate Drawings", "🔧 Components", "🎨 Symbol Library", "ℹ️ About"])
 
 with tab1:
     st.header("Generate Multi-Page PDF")
@@ -287,83 +308,114 @@ with tab1:
     if st.button("Generate Multi-Page PDF", type="primary", use_container_width=True):
         save_rules(rules)
         pdf_buffer = generate_multipage_pdf(selected, rules, project)
-        st.success("PDF generated using symbol library where available.")
+        st.success("PDF generated.")
         st.download_button("⬇️ Download PDF", data=pdf_buffer, file_name=f"{project['number'] or 'schematic'}.pdf", mime="application/pdf", use_container_width=True)
 
 with tab2:
-    col_a, col_b = st.columns(2)
-    with col_a:
-        st.subheader("Components Database")
-        comps = get_components()
-        if comps:
-            display_data = [{"ID": r[0], "Name": r[1], "Type": r[2], "Manufacturer": r[3], "Ratings": r[4], "Symbol": r[7] or "—"} for r in comps]
-            st.dataframe(display_data, use_container_width=True, height=200)
-        
-        symbols = get_available_symbols()
-        with st.expander("➕ Add New Component"):
-            with st.form("add_comp"):
-                name = st.text_input("Name")
-                typ = st.selectbox("Type", ["ACB", "MCCB", "SPD", "Meter", "CT", "PSU", "UPS", "PLC", "Fuse", "Other"])
-                man = st.text_input("Manufacturer")
-                rat = st.text_input("Ratings")
-                notes = st.text_area("Notes")
-                symbol_choice = st.selectbox("IEC Symbol", ["(none)"] + symbols)
-                if st.form_submit_button("Add Component"):
-                    sym = symbol_choice if symbol_choice != "(none)" else None
-                    conn = sqlite3.connect(DB_PATH)
-                    conn.execute(
-                        "INSERT INTO components (name, type, manufacturer, ratings, notes, symbol) VALUES (?,?,?,?,?,?)",
-                        (name, typ, man, rat, notes, sym)
-                    )
-                    conn.commit()
-                    conn.close()
-                    st.success("Component added with symbol")
-                    st.rerun()
-        
-        if comps:
-            del_id = st.number_input("Delete component ID", min_value=1, value=1)
-            if st.button("🗑️ Delete"):
+    st.subheader("Components Database")
+    comps = get_components()
+    if comps:
+        display_data = [{"ID": r[0], "Name": r[1], "Type": r[2], "Manufacturer": r[3], "Ratings": r[4], "Symbol": r[7] or "—"} for r in comps]
+        st.dataframe(display_data, use_container_width=True, height=200)
+    
+    symbols = get_symbols()
+    symbol_options = ["(none)"] + [s[1] for s in symbols]
+    with st.expander("➕ Add New Component"):
+        with st.form("add_comp"):
+            name = st.text_input("Name")
+            typ = st.selectbox("Type", ["ACB", "MCCB", "SPD", "Meter", "CT", "PSU", "UPS", "PLC", "Fuse", "Other"])
+            man = st.text_input("Manufacturer")
+            rat = st.text_input("Ratings")
+            notes = st.text_area("Notes")
+            symbol_choice = st.selectbox("IEC Symbol", symbol_options)
+            if st.form_submit_button("Add Component"):
+                sym = symbol_choice if symbol_choice != "(none)" else None
+                # Find filename
+                filename = None
+                for s in symbols:
+                    if s[1] == sym:
+                        filename = s[2]
+                        break
                 conn = sqlite3.connect(DB_PATH)
-                conn.execute("DELETE FROM components WHERE id=?", (int(del_id),))
+                conn.execute(
+                    "INSERT INTO components (name, type, manufacturer, ratings, notes, symbol) VALUES (?,?,?,?,?,?)",
+                    (name, typ, man, rat, notes, filename)
+                )
                 conn.commit()
                 conn.close()
+                st.success("Component added")
                 st.rerun()
     
-    with col_b:
-        st.subheader("Symbol Library")
-        st.caption(f"{len(get_available_symbols())} IEC-style SVG symbols available")
-        st.write("Examples: Circuit_breaker.svg, PE.svg, Relay_coil.svg, Switch_no.svg, ammeter.svg, transformer.svg …")
-        st.subheader("Rules Engine")
-        rules = load_rules()
-        for key, value in list(rules.items()):
-            if key == "custom_pages": continue
-            cols = st.columns([3,1])
-            cols[0].write(f"{key}: {value}")
-            if cols[1].button("Del", key=f"d{key}"):
-                del rules[key]
-                save_rules(rules)
-                st.rerun()
-        with st.form("newrule"):
-            k = st.text_input("New rule key")
-            v = st.text_input("Value")
-            if st.form_submit_button("Add Rule") and k:
-                rules[k] = v
-                save_rules(rules)
-                st.rerun()
+    if comps:
+        del_id = st.number_input("Delete component ID", min_value=1, value=1)
+        if st.button("🗑️ Delete Component"):
+            conn = sqlite3.connect(DB_PATH)
+            conn.execute("DELETE FROM components WHERE id=?", (int(del_id),))
+            conn.commit()
+            conn.close()
+            st.rerun()
 
 with tab3:
+    st.header("Symbol Library")
+    st.caption("Editable library of IEC symbols. Thumbnails shown below. You can rename or delete symbols.")
+    symbols = get_symbols()
+    
+    # Display grid of thumbnails
+    cols = st.columns(5)
+    for idx, (sid, name, filename, desc) in enumerate(symbols):
+        with cols[idx % 5]:
+            thumb = get_symbol_thumbnail(filename)
+            if thumb:
+                st.image(thumb, caption=name, width=90)
+            else:
+                st.write(name)
+            st.caption(filename)
+    
+    st.divider()
+    st.subheader("Edit / Delete Symbol")
+    if symbols:
+        selected_sym = st.selectbox("Select symbol to edit", [f"{s[0]}: {s[1]}" for s in symbols])
+        sid = int(selected_sym.split(":")[0])
+        new_name = st.text_input("New name", value=next(s[1] for s in symbols if s[0] == sid))
+        if st.button("Rename Symbol"):
+            conn = sqlite3.connect(DB_PATH)
+            conn.execute("UPDATE symbols SET name = ? WHERE id = ?", (new_name, sid))
+            conn.commit()
+            conn.close()
+            st.success("Renamed")
+            st.rerun()
+        if st.button("Delete Symbol", type="secondary"):
+            conn = sqlite3.connect(DB_PATH)
+            conn.execute("DELETE FROM symbols WHERE id = ?", (sid,))
+            conn.commit()
+            conn.close()
+            st.success("Deleted")
+            st.rerun()
+    
+    st.subheader("Add New Symbol")
+    with st.form("add_symbol"):
+        new_sym_name = st.text_input("Symbol name")
+        uploaded_svg = st.file_uploader("Upload SVG file", type=["svg"])
+        if st.form_submit_button("Add Symbol"):
+            if new_sym_name and uploaded_svg:
+                filename = uploaded_svg.name
+                dest = SYMBOLS_DIR / filename
+                dest.write_bytes(uploaded_svg.getvalue())
+                conn = sqlite3.connect(DB_PATH)
+                conn.execute("INSERT OR IGNORE INTO symbols (name, filename) VALUES (?, ?)", (new_sym_name, filename))
+                conn.commit()
+                conn.close()
+                st.success("Symbol added")
+                st.rerun()
+
+with tab4:
     st.markdown("""
-    ### Symbol Library
-    A set of **IEC-style SVG symbols** (from public-domain sources) is now included in the `symbols/` folder.
-    
-    When you add a component you can choose an appropriate symbol from the dropdown.  
-    The generator places selected symbols (e.g. Circuit_breaker.svg, PE.svg) on the power page.
-    
-    **Next steps for visual parity**
-    - Expand symbol placement so every selected component uses its assigned SVG
-    - Improve wire routing to terminals
-    - Add more industrial symbols (SPD, ACB details, etc.) if you upload them
+    ### About
+    - **Symbol Library tab**: View thumbnails, rename, delete, or upload new SVG symbols.
+    - **Title page**: Upload a PAD Technology logo in the sidebar – it appears large on the cover page.
+    - Components can still be linked to symbols via the dropdown when adding parts.
+    - Database export/import keeps your data across redeploys.
     """)
 
 st.divider()
-st.caption("Prototype v9 • IEC symbol library + part-to-symbol matching")
+st.caption("Prototype v10 • Editable symbol library with thumbnails • Large logo on title page")
