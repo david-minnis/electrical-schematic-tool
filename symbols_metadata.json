@@ -1,0 +1,42 @@
+{
+  "Circuit_breaker.svg": {
+    "description": "Simple circuit breaker (series)",
+    "phases": 1,
+    "default_orientation": "series",
+    "terminals": [
+      {"name": "in", "x": 10, "y": 50, "type": "power"},
+      {"name": "out", "x": 90, "y": 50, "type": "power"}
+    ]
+  },
+  "PE.svg": {
+    "description": "Protective earth",
+    "phases": 1,
+    "terminals": [
+      {"name": "pe", "x": 50, "y": 20, "type": "power", "phase": "PE"}
+    ]
+  },
+  "Terminal.svg": {
+    "description": "Terminal block",
+    "phases": 1,
+    "terminals": [
+      {"name": "left", "x": 10, "y": 50, "type": "power"},
+      {"name": "right", "x": 90, "y": 50, "type": "power"}
+    ]
+  },
+  "Switch_no.svg": {
+    "description": "Normally open contact",
+    "phases": 1,
+    "terminals": [
+      {"name": "in", "x": 15, "y": 50, "type": "control"},
+      {"name": "out", "x": 85, "y": 50, "type": "control"}
+    ]
+  },
+  "Relay_coil.svg": {
+    "description": "Relay coil",
+    "phases": 1,
+    "terminals": [
+      {"name": "a1", "x": 20, "y": 80, "type": "control"},
+      {"name": "a2", "x": 80, "y": 80, "type": "control"}
+    ]
+  }
+}

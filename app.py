@@ -14,6 +14,7 @@ DB_PATH = Path("components.db")
 RULES_PATH = Path("rules.json")
 SYMBOLS_DIR = Path("symbols")
 LOGO_PATH = Path("pad_logo.png")
+METADATA_PATH = Path("symbols_metadata.json")
 
 DEFAULT_RULES = {
     "always_include_spd": True,
@@ -51,13 +52,19 @@ def get_components(type_filter=None):
     conn.close()
     return rows
 
-def get_symbols():
+def get_symbol_terminals(filename):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT id, name, filename, description FROM symbols ORDER BY name")
+    c.execute("SELECT terminal_name, x, y, terminal_type, phase FROM symbol_terminals WHERE symbol_filename = ?", (filename,))
     rows = c.fetchall()
     conn.close()
     return rows
+
+def load_symbol_metadata():
+    if METADATA_PATH.exists():
+        with open(METADATA_PATH) as f:
+            return json.load(f)
+    return {}
 
 def get_symbol_thumbnail(filename, size=80):
     """Thumbnail generation disabled (cairosvg not available on Streamlit Cloud)."""
@@ -402,11 +409,26 @@ with tab3:
 with tab4:
     st.markdown("""
     ### About
-    - **Symbol Library tab**: View thumbnails, rename, delete, or upload new SVG symbols.
-    - **Title page**: Upload a PAD Technology logo in the sidebar – it appears large on the cover page.
-    - Components can still be linked to symbols via the dropdown when adding parts.
-    - Database export/import keeps your data across redeploys.
+    - **Phase 1 foundation active**: Terminal metadata is stored for key symbols.
+    - Symbol Library tab still supports rename / delete / upload.
+    - Title page supports large uploaded logo.
+    - Components can be linked to symbols.
+    - New tables exist for placed components and connections (ready for Phase 2 routing).
     """)
+    
+    st.subheader("Symbol Terminal Metadata (Phase 1)")
+    meta = load_symbol_metadata()
+    if meta:
+        for fname, info in meta.items():
+            with st.expander(fname):
+                st.write(info.get("description", ""))
+                terminals = get_symbol_terminals(fname)
+                if terminals:
+                    st.write("Terminals:")
+                    for t in terminals:
+                        st.write(f"- {t[0]} at ({t[1]}, {t[2]}) type={t[3]} phase={t[4]}")
+                else:
+                    st.write("No terminal data yet")
 
 st.divider()
 st.caption("Prototype v10 • Editable symbol library with thumbnails • Large logo on title page")
