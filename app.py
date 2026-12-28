@@ -52,6 +52,14 @@ def get_components(type_filter=None):
     conn.close()
     return rows
 
+def get_symbols():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT id, name, filename, description FROM symbols ORDER BY name")
+    rows = c.fetchall()
+    conn.close()
+    return rows
+
 def get_symbol_terminals(filename):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
